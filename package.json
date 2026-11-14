@@ -1,0 +1,22 @@
+{
+  "name": "medical_hub_document_service",
+  "version": "0.1.0-m5-progress",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node src/index.js",
+    "build": "node scripts/check-syntax.js",
+    "contract:validate": "node scripts/validate-contract.js",
+    "migrate": "node scripts/run-migrations.js",
+    "test:integration": "node --test tests/integration/*.test.js"
+  },
+  "dependencies": {
+    "body-parser": "^1.20.3",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.13.1",
+    "swagger-ui-express": "^5.0.1"
+  }
+}

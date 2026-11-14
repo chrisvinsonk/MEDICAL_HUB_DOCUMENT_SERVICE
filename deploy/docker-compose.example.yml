@@ -1,0 +1,19 @@
+services:
+  document-service:
+    build: ..
+    ports:
+      - "3334:3334"
+    environment:
+      NODE_ENV: production
+      PORT: 3334
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: medical_hub
+      DB_USER: medical_hub
+      DB_PASSWORD: medical_hub
+      STORAGE_ROOT: /data/storage
+      AUTH_DISABLED: "true" # project directive: no-auth build mode; integrate auth later
+    volumes:
+      - document_storage:/data/storage
+volumes:
+  document_storage:

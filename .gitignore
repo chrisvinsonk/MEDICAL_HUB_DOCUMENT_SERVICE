@@ -1,0 +1,9 @@
+node_modules/
+storage/documents/*
+storage/tmp/*
+!storage/documents/.gitkeep
+!storage/tmp/.gitkeep
+.env.local
+logs/
+
+.env
