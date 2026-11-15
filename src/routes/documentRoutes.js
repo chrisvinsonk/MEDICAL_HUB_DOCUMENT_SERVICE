@@ -70,7 +70,8 @@ function enforceDocAccess(req, res, doc) {
 
 router.get('/', requireFamilyScope, async (req, res, next) => {
   try {
-    const rows = await docs.listDocuments({ family_id: req.familyId || null, patient_id: req.query.patient_id || null, status: req.query.status || null, unassigned: req.query.unassigned });
+    const target_ids = req.query.target_ids ? String(req.query.target_ids).split(',').map(s=>s.trim()).filter(Boolean) : undefined;
+    const rows = await docs.listDocuments({ family_id: req.familyId || null, patient_id: req.query.patient_id || null, status: req.query.status || null, unassigned: req.query.unassigned, target_type: req.query.target_type || null, target_id: req.query.target_id || null, target_ids });
     res.json({ data: rows, meta: { count: rows.length } });
   } catch (e) { next(e); }
 });

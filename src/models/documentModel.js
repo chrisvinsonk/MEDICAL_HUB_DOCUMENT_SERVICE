@@ -44,16 +44,27 @@ async function addVersion(documentId, version, actorId=null) {
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }
 
-async function listDocuments({ family_id, patient_id, status, unassigned } = {}) {
-  const params=[]; const where=['deleted_at IS NULL'];
-  if (family_id) { params.push(family_id); where.push(`family_id=$${params.length}`); }
-  if (patient_id) { params.push(patient_id); where.push(`patient_id=$${params.length}`); }
-  if (status) { params.push(status); where.push(`status=$${params.length}`); }
-  if (unassigned === 'true' || unassigned === true) where.push(`(patient_id IS NULL OR status='unassigned')`);
-  const sql = `SELECT d.*, v.version_number AS current_version_number, v.checksum_sha256, v.mime_type, v.size_bytes, v.original_filename
-    FROM documents d LEFT JOIN document_versions v ON v.id=d.current_version_id
-    WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC, d.created_at DESC`;
+async function listDocuments({ family_id, patient_id, status, unassigned, target_type, target_id, target_ids } = {}) {
+  const params=[]; const where=['d.deleted_at IS NULL'];
+  let join = '';
+  if (family_id) { params.push(family_id); where.push(`d.family_id=$${params.length}`); }
+  if (patient_id) { params.push(patient_id); where.push(`d.patient_id=$${params.length}`); }
+  if (status) { params.push(status); where.push(`d.status=$${params.length}`); }
+  if (unassigned === 'true' || unassigned === true) where.push(`(d.patient_id IS NULL OR d.status='unassigned')`);
+  if (target_type) {
+    params.push(target_type); where.push(`l.target_type=$${params.length}`);
+    const ids = Array.isArray(target_ids) ? target_ids.filter(Boolean) : (target_id ? [target_id] : (target_ids ? String(target_ids).split(',').map(s=>s.trim()).filter(Boolean) : []));
+    if (ids.length) { params.push(ids); where.push(`l.target_id = ANY($${params.length}::uuid[])`); }
+    join = 'JOIN document_links l ON l.document_id=d.id AND l.unlinked_at IS NULL';
+  }
+  const selectExtra = target_type ? ', l.target_type AS link_target_type, l.target_id AS link_target_id, l.link_role, l.id AS link_id' : '';
+  const sql = `SELECT DISTINCT ON (d.id${target_type ? ', l.target_id' : ''}) d.*, v.version_number AS current_version_number, v.checksum_sha256, v.mime_type, v.detected_mime_type, v.size_bytes, v.original_filename${selectExtra}
+    FROM documents d ${join} LEFT JOIN document_versions v ON v.id=d.current_version_id
+    WHERE ${where.join(' AND ')} ORDER BY d.id${target_type ? ', l.target_id' : ''}, d.updated_at DESC, d.created_at DESC`;
   const { rows } = await db.query(sql, params);
+  if (target_type) {
+    return rows.sort((a,b)=> String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')));
+  }
   return rows;
 }
 
