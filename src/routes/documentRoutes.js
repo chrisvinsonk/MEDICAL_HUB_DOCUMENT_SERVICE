@@ -1,8 +1,6 @@
 const router = require('express').Router();
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs');
-const fsp = require('fs/promises');
 const { requireAuthContext, requireFamilyScope, validateClinicalAccess, authDisabled, enforceAuthz } = require('../middleware/context');
 const { signDownload, verifyDownload } = require('../services/signing');
 const storage = require('../services/storage');
@@ -186,12 +184,13 @@ async function downloadHandler(req, res, next) {
     if (req.signedAccess && req.query.version_id && String(req.query.version_id) !== String(ver.id) && String(req.query.version_id) !== '') {
       return res.status(403).json({ error: { code: 'forbidden', message: 'Download token version mismatch' } });
     }
-    const filePath = storage.resolvePath(ver.storage_key);
-    if (!fs.existsSync(filePath)) return res.status(404).json({ error: { code: 'not_found', message: 'Stored file missing' } });
-    await docs.recordEvent(doc.id, ver.id, req.ctx?.userId || null, 'download', 'success', { version_id: ver.id, signed: !!req.signedAccess });
+
+    const obj = await storage.statObject(ver.storage_key);
+    if (!obj.exists) return res.status(404).json({ error: { code: 'not_found', message: 'Stored file missing' } });
+    const size = Number.isFinite(obj.size) && obj.size >= 0 ? obj.size : Number(ver.size_bytes || 0);
+
+    await docs.recordEvent(doc.id, ver.id, req.ctx?.userId || null, 'download', 'success', { version_id: ver.id, signed: !!req.signedAccess, storage_driver: storage.driver || 'local' });
     const safeName = sanitizeFilename(ver.original_filename || `document-${doc.id}`);
-    const stat = await fsp.stat(filePath);
-    const size = stat.size;
     const type = ver.detected_mime_type || ver.mime_type || 'application/octet-stream';
     const inline = req.query.inline === '1' || req.query.inline === 'true' || req.query.preview === '1' || req.query.disposition === 'inline';
     res.setHeader('Accept-Ranges', 'bytes');
@@ -200,19 +199,27 @@ async function downloadHandler(req, res, next) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Security-Policy', "default-src 'none'");
+
     const range = parseRange(req.headers.range, size);
     if (range && range.invalid) {
       res.status(416).setHeader('Content-Range', `bytes */${size}`).end();
       return;
     }
+
     if (range) {
+      const out = await storage.getReadStream(ver.storage_key, { start: range.start, end: range.end });
       res.status(206);
-      res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
-      res.setHeader('Content-Length', String(range.end - range.start + 1));
-      fs.createReadStream(filePath, { start: range.start, end: range.end }).pipe(res);
+      res.setHeader('Content-Range', out.contentRange || `bytes ${range.start}-${range.end}/${size}`);
+      res.setHeader('Content-Length', String(out.contentLength != null ? out.contentLength : (range.end - range.start + 1)));
+      const stream = out.stream;
+      stream.on('error', (err) => { if (!res.headersSent) next(err); else try { res.destroy(err); } catch {} });
+      stream.pipe(res);
     } else {
-      res.setHeader('Content-Length', String(size));
-      fs.createReadStream(filePath).pipe(res);
+      const out = await storage.getReadStream(ver.storage_key);
+      res.setHeader('Content-Length', String(out.contentLength != null ? out.contentLength : size));
+      const stream = out.stream;
+      stream.on('error', (err) => { if (!res.headersSent) next(err); else try { res.destroy(err); } catch {} });
+      stream.pipe(res);
     }
   } catch (e) { next(e); }
 }
