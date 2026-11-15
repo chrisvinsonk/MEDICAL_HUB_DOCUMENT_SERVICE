@@ -192,9 +192,10 @@ async function downloadHandler(req, res, next) {
     const stat = await fsp.stat(filePath);
     const size = stat.size;
     const type = ver.detected_mime_type || ver.mime_type || 'application/octet-stream';
+    const inline = req.query.inline === '1' || req.query.inline === 'true' || req.query.preview === '1' || req.query.disposition === 'inline';
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', type);
-    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Security-Policy', "default-src 'none'");
@@ -239,6 +240,16 @@ router.post('/links/:linkId/unlink', requireFamilyScope, async (req, res, next) 
     const row = await docs.unlink(req.params.linkId, req.ctx?.userId || null);
     if (!row) return res.status(404).json({ error: { code: 'not_found', message: 'Link not found' } });
     res.json({ data: row });
+  } catch (e) { next(e); }
+});
+
+router.delete('/:id', requireFamilyScope, async (req, res, next) => {
+  try {
+    const doc = await docs.getDocument(req.params.id);
+    if (!enforceDocAccess(req, res, doc)) return;
+    const deleted = await docs.deleteDocument(doc.id, req.ctx?.userId || null);
+    if (!deleted) return res.status(404).json({ error: { code: 'not_found', message: 'Document not found' } });
+    res.json({ data: { id: doc.id, deleted: true } });
   } catch (e) { next(e); }
 });
 

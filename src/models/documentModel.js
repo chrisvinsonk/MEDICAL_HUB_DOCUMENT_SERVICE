@@ -101,4 +101,11 @@ async function recordEvent(documentId, versionId, actorId, action, outcome='succ
   await db.query(`INSERT INTO document_events (document_id,version_id,actor_user_id,action,outcome,details) VALUES ($1,$2,$3,$4,$5,$6)`, [documentId||null, versionId||null, actorId||null, action, outcome, details?JSON.stringify(details):null]);
 }
 
-module.exports = { createDocumentWithVersion, addVersion, listDocuments, getDocument, listVersions, getVersion, updateMetadata, addLink, listLinks, unlink, findByChecksum, recordEvent };
+async function deleteDocument(id, actorId=null) {
+  const { rows } = await db.query(`UPDATE documents SET deleted_at=NOW(), updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL RETURNING *`, [id]);
+  const row = rows[0] || null;
+  if (row) await recordEvent(id, row.current_version_id || null, actorId, 'deleted', 'success', null);
+  return row;
+}
+
+module.exports = { createDocumentWithVersion, addVersion, listDocuments, getDocument, listVersions, getVersion, updateMetadata, addLink, listLinks, unlink, findByChecksum, recordEvent, deleteDocument };
