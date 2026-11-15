@@ -32,16 +32,28 @@ function getS3() {
   if (!isS3Driver()) return null;
   if (s3Client) return { client: s3Client, bucket: s3Bucket, prefix: s3Prefix };
   const { S3Client } = require('@aws-sdk/client-s3');
+
+  // Garage / self-hosted S3-compatible backend (NOT AWS S3).
+  // Configure a custom endpoint (e.g. http://localhost:3900) and region (e.g. "garage").
   const endpoint = process.env.S3_ENDPOINT || process.env.GARAGE_S3_ENDPOINT;
   const region = process.env.S3_REGION || process.env.GARAGE_S3_REGION || 'garage';
   const bucket = process.env.S3_BUCKET || process.env.GARAGE_S3_BUCKET;
+  // Keys generated locally via Garage CLI (e.g. `garage key create`), not AWS IAM.
   const accessKeyId = process.env.S3_ACCESS_KEY_ID || process.env.GARAGE_ACCESS_KEY_ID;
   const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || process.env.GARAGE_SECRET_ACCESS_KEY;
+  // Garage typically requires path-style addressing.
   const forcePathStyle = String(process.env.S3_FORCE_PATH_STYLE ?? 'true').toLowerCase() !== 'false';
+
+  if (!endpoint) throw Object.assign(new Error('S3_ENDPOINT is required for Garage/self-hosted S3 storage (custom endpoint, e.g. http://localhost:3900). AWS endpoints are not used.'), { status: 500, code: 'config_error' });
   if (!bucket) throw Object.assign(new Error('S3_BUCKET is required when STORAGE_DRIVER is s3/garage'), { status: 500, code: 'config_error' });
-  if (!accessKeyId || !secretAccessKey) throw Object.assign(new Error('S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required when STORAGE_DRIVER is s3/garage'), { status: 500, code: 'config_error' });
-  const cfg = { region, forcePathStyle, credentials: { accessKeyId, secretAccessKey } };
-  if (endpoint) cfg.endpoint = endpoint;
+  if (!accessKeyId || !secretAccessKey) throw Object.assign(new Error('S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required (Garage CLI keys) when STORAGE_DRIVER is s3/garage'), { status: 500, code: 'config_error' });
+
+  const cfg = {
+    endpoint,
+    region,
+    forcePathStyle,
+    credentials: { accessKeyId, secretAccessKey },
+  };
   s3Client = new S3Client(cfg);
   s3Bucket = bucket;
   s3Prefix = String(process.env.S3_OBJECT_PREFIX || process.env.S3_PREFIX || '').replace(/^\/+/, '');
