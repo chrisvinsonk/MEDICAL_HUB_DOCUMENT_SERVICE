@@ -1,8 +1,14 @@
 const express = require('express');
 const bodyParser = require('body-parser');
+const path = require('path');
 const swaggerUi = require('swagger-ui-express');
-require('dotenv').config();
+const dotenv = require('dotenv');
+dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../.env.local'), override: true });
 const openApiSpec = require('../contracts/openapi.json');
+
+let clerkMiddleware = null;
+try { ({ clerkMiddleware } = require('@clerk/express')); } catch (_) { clerkMiddleware = null; }
 
 const app = express();
 app.use(bodyParser.json({ limit: '2mb' }));
@@ -17,6 +23,11 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
+
+const hasClerkKeys = !!(process.env.CLERK_PUBLISHABLE_KEY && process.env.CLERK_SECRET_KEY);
+if (typeof clerkMiddleware === 'function' && hasClerkKeys) {
+  app.use(clerkMiddleware());
+}
 
 app.get('/health', (req, res) => res.json({ status: 'ok', service: 'medical-hub-document-service', timestamp: new Date().toISOString() }));
 app.get('/openapi.json', (req, res) => res.json(openApiSpec));

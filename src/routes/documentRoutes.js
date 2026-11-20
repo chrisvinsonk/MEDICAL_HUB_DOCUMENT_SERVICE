@@ -1,8 +1,8 @@
 const router = require('express').Router();
 const multer = require('multer');
 const path = require('path');
-const { requireAuthContext, requireFamilyScope, validateClinicalAccess, authDisabled, enforceAuthz } = require('../middleware/context');
-const { signDownload, verifyDownload } = require('../services/signing');
+const { requireAuthContext, requireFamilyScope, validateClinicalAccess, authDisabled, enforceAuthz, resolveAccess, verifyDownload } = require('../middleware/context');
+const { signDownload } = require('../services/signing');
 const storage = require('../services/storage');
 const docs = require('../models/documentModel');
 const { scanBuffer } = require('../services/malwareScan');
@@ -52,22 +52,27 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX
 
 router.use(requireAuthContext);
 
-function enforceDocAccess(req, res, doc) {
-  if (!doc) { res.status(404).json({ error: { code: 'not_found', message: 'Document not found' } }); return false; }
-  const enforced = !authDisabled() || enforceAuthz();
-  if (req.familyId && doc.family_id && String(doc.family_id) !== String(req.familyId)) {
-    res.status(enforced ? 403 : 404).json({ error: { code: enforced ? 'forbidden' : 'not_found', message: enforced ? 'Access denied' : 'Document not found' } });
-    return false;
+async function ensureDocPermission(req, res, doc, permission) {
+  if (!doc) { res.status(404).json({ error: { code: 'not_found', message: 'Document not found' } }); return null; }
+  const fam = doc.family_id ? String(doc.family_id) : null;
+  if (req.familyId && fam && fam !== String(req.familyId)) {
+    res.status(403).json({ error: { code: 'forbidden', message: 'Access denied' } }); return null;
   }
-  if (enforced && !authDisabled() && !req.ctx?.userId && !req.signedAccess) {
-    res.status(401).json({ error: { code: 'unauthorized', message: 'Authentication required' } });
-    return false;
+  const familyId = fam || req.familyId || req.ctx?.familyId;
+  if (req.signedAccess && permission === 'clinical:read') {
+    // signed token already validated for this doc/version/family in download handler
+    return { ok: true, signed: true };
   }
-  return true;
+  const access = await resolveAccess(req, familyId, permission);
+  if (!access.ok) { res.status(access.status).json({ error: { code: access.code, message: access.message } }); return null; }
+  // when enforcement inactive but no family match possible in weird cases, still allow if dev
+  return access;
 }
 
 router.get('/', requireFamilyScope, async (req, res, next) => {
   try {
+    const access = await resolveAccess(req, req.familyId, 'clinical:read');
+    if (!access.ok) return res.status(access.status).json({ error: { code: access.code, message: access.message } });
     const target_ids = req.query.target_ids ? String(req.query.target_ids).split(',').map(s=>s.trim()).filter(Boolean) : undefined;
     const rows = await docs.listDocuments({ family_id: req.familyId || null, patient_id: req.query.patient_id || null, status: req.query.status || null, unassigned: req.query.unassigned, target_type: req.query.target_type || null, target_id: req.query.target_id || null, target_ids });
     res.json({ data: rows, meta: { count: rows.length } });
@@ -76,6 +81,8 @@ router.get('/', requireFamilyScope, async (req, res, next) => {
 
 async function handleUpload(req, res, next) {
   try {
+    const access = await resolveAccess(req, req.familyId || req.body?.family_id, 'clinical:write');
+    if (!access.ok) return res.status(access.status).json({ error: { code: access.code, message: access.message } });
     if (!req.file) return res.status(400).json({ error: { code: 'validation_error', message: 'file is required (multipart field "file")' } });
     const original = sanitizeFilename(req.file.originalname);
     const { mime, ext } = detectAndValidate(req.file.buffer, original);
@@ -112,7 +119,7 @@ router.post('/upload', requireFamilyScope, upload.single('file'), handleUpload);
 router.get('/:id', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:read'))) return;
     const [versions, links] = await Promise.all([docs.listVersions(doc.id), docs.listLinks(doc.id)]);
     res.json({ data: { ...doc, versions, links } });
   } catch (e) { next(e); }
@@ -121,7 +128,7 @@ router.get('/:id', requireFamilyScope, async (req, res, next) => {
 router.patch('/:id', requireFamilyScope, async (req, res, next) => {
   try {
     const existing = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, existing)) return;
+    if (!(await ensureDocPermission(req, res, existing, 'clinical:write'))) return;
     const updated = await docs.updateMetadata(req.params.id, req.body || {});
     await docs.recordEvent(req.params.id, null, req.ctx?.userId || null, 'metadata_updated', 'success', { keys: Object.keys(req.body||{}) });
     res.json({ data: updated });
@@ -131,7 +138,7 @@ router.patch('/:id', requireFamilyScope, async (req, res, next) => {
 router.get('/:id/versions', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:read'))) return;
     res.json({ data: await docs.listVersions(doc.id) });
   } catch (e) { next(e); }
 });
@@ -139,7 +146,7 @@ router.get('/:id/versions', requireFamilyScope, async (req, res, next) => {
 router.post('/:id/versions', requireFamilyScope, upload.single('file'), async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:write'))) return;
     if (!req.file) return res.status(400).json({ error: { code: 'validation_error', message: 'file is required' } });
     const original = sanitizeFilename(req.file.originalname);
     const { mime, ext } = detectAndValidate(req.file.buffer, original);
@@ -153,7 +160,7 @@ router.post('/:id/versions', requireFamilyScope, upload.single('file'), async (r
 router.post('/:id/signed-download', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:read'))) return;
     const versionId = req.query.version_id || doc.current_version_id || null;
     const signed = signDownload(doc.id, versionId, req.familyId || doc.family_id || '', Number(req.body?.expires_in_sec || req.query?.expires_in_sec || 300));
     const qs = new URLSearchParams({ familyId: String(req.familyId || doc.family_id || ''), token: signed.token });
@@ -165,7 +172,6 @@ router.post('/:id/signed-download', requireFamilyScope, async (req, res, next) =
 async function downloadHandler(req, res, next) {
   try {
     const doc = await docs.getDocument(req.params.id);
-    // allow signed token access as authorised download mechanism
     const token = req.query.token;
     if (token) {
       const versionId = req.query.version_id || doc?.current_version_id || '';
@@ -174,13 +180,12 @@ async function downloadHandler(req, res, next) {
       if (!v.ok) return res.status(403).json({ error: { code: 'forbidden', message: 'Invalid or expired download token' } });
       req.signedAccess = { exp: v.exp };
     }
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:read'))) return;
     const versionId = req.query.version_id;
     let ver = null;
     if (versionId) ver = await docs.getVersion(versionId);
     else { const versions = await docs.listVersions(doc.id); ver = versions[0] || null; }
     if (!ver || String(ver.document_id) !== String(doc.id)) return res.status(404).json({ error: { code: 'not_found', message: 'Document version not found' } });
-    // signed token bound to specific version (or current) - recheck
     if (req.signedAccess && req.query.version_id && String(req.query.version_id) !== String(ver.id) && String(req.query.version_id) !== '') {
       return res.status(403).json({ error: { code: 'forbidden', message: 'Download token version mismatch' } });
     }
@@ -229,7 +234,7 @@ router.get('/:id/download', requireFamilyScope, downloadHandler);
 router.post('/:id/links', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:write'))) return;
     const { target_type, target_id, link_role, metadata } = req.body || {};
     if (!target_type || !target_id) return res.status(400).json({ error: { code: 'validation_error', message: 'target_type and target_id are required' } });
     const link = await docs.addLink(doc.id, { target_type, target_id, link_role, metadata }, req.ctx?.userId || null);
@@ -239,12 +244,15 @@ router.post('/:id/links', requireFamilyScope, async (req, res, next) => {
 router.get('/:id/links', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:read'))) return;
     res.json({ data: await docs.listLinks(doc.id) });
   } catch (e) { next(e); }
 });
 router.post('/links/:linkId/unlink', requireFamilyScope, async (req, res, next) => {
   try {
+    // best-effort: need to resolve doc from link? model unlink may return link; to enforce, we require write on family scope if provided
+    const access = await resolveAccess(req, req.familyId, 'clinical:write');
+    if (!access.ok) return res.status(access.status).json({ error: { code: access.code, message: access.message } });
     const row = await docs.unlink(req.params.linkId, req.ctx?.userId || null);
     if (!row) return res.status(404).json({ error: { code: 'not_found', message: 'Link not found' } });
     res.json({ data: row });
@@ -254,7 +262,7 @@ router.post('/links/:linkId/unlink', requireFamilyScope, async (req, res, next) 
 router.delete('/:id', requireFamilyScope, async (req, res, next) => {
   try {
     const doc = await docs.getDocument(req.params.id);
-    if (!enforceDocAccess(req, res, doc)) return;
+    if (!(await ensureDocPermission(req, res, doc, 'clinical:write'))) return;
     const deleted = await docs.deleteDocument(doc.id, req.ctx?.userId || null);
     if (!deleted) return res.status(404).json({ error: { code: 'not_found', message: 'Document not found' } });
     res.json({ data: { id: doc.id, deleted: true } });
