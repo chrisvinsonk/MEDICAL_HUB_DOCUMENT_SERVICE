@@ -33,6 +33,7 @@ app.get('/health', (req, res) => res.json({ status: 'ok', service: 'medical-hub-
 app.get('/openapi.json', (req, res) => res.json(openApiSpec));
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec, { explorer: true }));
 
+app.use('/internal/v1/documents', require('./routes/internalAiRoutes'));
 app.use('/v1/documents', require('./routes/documentRoutes'));
 
 app.use((req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Not found' } }));

@@ -21,6 +21,54 @@
         }
       }
     },
+    "/internal/v1/documents/{versionId}/content": {
+      "get": {
+        "summary": "Internal scoped document byte access for the AI service",
+        "description": "Service-token only; family scope and delegated user are checked server-side. No browser token is accepted.",
+        "parameters": [
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          { "name": "x-family-id", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-user-id", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-job-id", "in": "header", "required": false, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-request-id", "in": "header", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Immutable document bytes" },
+          "401": { "description": "Missing or invalid service token" },
+          "403": { "description": "Delegated user lacks access" },
+          "404": { "description": "Version not found in family scope" }
+        }
+      }
+    },
+    "/internal/v1/documents/{versionId}/metadata": {
+      "get": {
+        "summary": "Internal scoped document metadata for the AI service",
+        "description": "Returns authoritative document provenance, never derived AI metadata.",
+        "parameters": [
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          { "name": "x-family-id", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-user-id", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-job-id", "in": "header", "required": false, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "x-request-id", "in": "header", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Document metadata" },
+          "401": { "description": "Missing or invalid service token" },
+          "403": { "description": "Delegated user lacks access" },
+          "404": { "description": "Version not found in family scope" }
+        }
+      }
+    },
     "/v1/documents": {
       "get": {
         "summary": "List documents (family-scoped)",

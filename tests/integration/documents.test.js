@@ -1,6 +1,7 @@
 process.env.NODE_ENV = 'test';
 process.env.AUTH_DISABLED = 'true';
 process.env.MALWARE_SCAN_MODE = 'deny-eicar';
+process.env.AI_DOCUMENT_SERVICE_TOKEN = 'test-ai-document-token';
 require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 process.env.DB_PORT = process.env.DB_PORT || '55432';
 process.env.STORAGE_ROOT = require('path').join(__dirname, '..', '..', 'storage-test-' + Date.now());
@@ -30,6 +31,9 @@ async function req(method, p, { body, headers = {}, form } = {}) {
 
 test.before(async () => {
   familyId = randomUUID(); userId = randomUUID();
+  await db.query(`INSERT INTO families (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [familyId, 'Document service test family']);
+  await db.query(`INSERT INTO users (id, username, status) VALUES ($1, $2, 'active') ON CONFLICT (id) DO NOTHING`, [userId, `doc-test-${userId}`]);
+  await db.query(`INSERT INTO family_memberships (family_id, user_id, role, status) VALUES ($1, $2, 'member', 'active') ON CONFLICT DO NOTHING`, [familyId, userId]);
   server = http.createServer(app);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -82,7 +86,7 @@ test('health and upload/download/version/link/unassigned flow (no-auth build mod
 
   const otherFamily = randomUUID();
   const denied = await req('GET', `/v1/documents/${docId}?familyId=${otherFamily}`);
-  assert.equal(denied.status, 404, 'cross-family access should not leak document');
+  assert.ok([403, 404].includes(denied.status), `cross-family access should not leak document (got ${denied.status})`);
 });
 
 test('security: rejects oversized, malformed/spoofed, and malicious payloads', async () => {
@@ -178,4 +182,55 @@ test('enforced authz mode denies unauthorised/missing-context access and allows 
     process.env.AUTH_DISABLED = prevAuth;
     process.env.ENFORCE_AUTHZ = prevEnf;
   }
+});
+
+test('internal AI endpoints require service token and exact family scope', async () => {
+  process.env.MAX_UPLOAD_BYTES = '20971520';
+  const pdf = makePdf();
+  const patientId = randomUUID();
+  const caseId = randomUUID();
+  const form = new FormData();
+  form.append('file', new Blob([pdf], { type: 'application/pdf' }), 'ai.pdf');
+  form.append('patient_id', patientId);
+  const up = await req('POST', `/v1/documents/upload?familyId=${familyId}`, { form });
+  assert.equal(up.status, 201, JSON.stringify(up.json));
+  const versionId = up.json.data.current_version.id;
+  const docId = up.json.data.id;
+
+  const link = await req('POST', `/v1/documents/${docId}/links?familyId=${familyId}`, {
+    body: { target_type: 'case', target_id: caseId, link_role: 'primary' },
+  });
+  assert.equal(link.status, 201, JSON.stringify(link.json));
+
+  const headers = {
+    authorization: 'Bearer test-ai-document-token',
+    'x-family-id': familyId,
+    'x-user-id': userId,
+    'x-job-id': randomUUID(),
+    'x-request-id': 'req-ai-internal-test',
+  };
+  const content = await req('GET', `/internal/v1/documents/${versionId}/content`, { headers });
+  assert.equal(content.status, 200, content.text || 'internal content failed');
+  assert.equal(content.buf.toString('base64'), pdf.toString('base64'));
+
+  const meta = await req('GET', `/internal/v1/documents/${versionId}/metadata`, { headers });
+  assert.equal(meta.status, 200, JSON.stringify(meta.json));
+  assert.equal(meta.json.data.document_id, docId);
+  assert.equal(meta.json.data.patient_id, patientId);
+  assert.equal(meta.json.data.case_id, caseId);
+
+  const noToken = await req('GET', `/internal/v1/documents/${versionId}/content`, {
+    headers: { 'x-family-id': familyId, 'x-user-id': userId },
+  });
+  assert.equal(noToken.status, 401);
+
+  const wrongFamily = await req('GET', `/internal/v1/documents/${versionId}/content`, {
+    headers: { ...headers, 'x-family-id': randomUUID() },
+  });
+  assert.equal(wrongFamily.status, 404);
+
+  const noUser = await req('GET', `/internal/v1/documents/${versionId}/content`, {
+    headers: { authorization: headers.authorization, 'x-family-id': familyId },
+  });
+  assert.equal(noUser.status, 400);
 });

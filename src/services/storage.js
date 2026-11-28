@@ -157,6 +157,21 @@ async function getReadStream(storageKey, opts = {}) {
   return { stream: fs.createReadStream(filePath), contentLength: st.size, contentRange: null, statusCode: 200 };
 }
 
+async function readObject(storageKey) {
+  if (isS3Driver()) {
+    const { client, bucket } = getS3();
+    const { GetObjectCommand } = require('@aws-sdk/client-s3');
+    const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: objectKey(storageKey) }));
+    const body = out.Body;
+    if (body && typeof body.transformToByteArray === 'function') return Buffer.from(await body.transformToByteArray());
+    if (body && typeof body.arrayBuffer === 'function') return Buffer.from(await body.arrayBuffer());
+    const chunks = [];
+    for await (const chunk of body) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  }
+  return fsp.readFile(safeJoin(docsRoot, storageKey));
+}
+
 async function removeObject(storageKey) {
   if (!storageKey) return;
   if (isS3Driver()) {
@@ -195,6 +210,7 @@ module.exports = {
   storeBuffer,
   statObject,
   getReadStream,
+  readObject,
   removeObject,
   resolvePath,
   cleanupTmp,

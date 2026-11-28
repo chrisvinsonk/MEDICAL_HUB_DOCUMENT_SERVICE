@@ -79,7 +79,7 @@ async function listVersions(documentId) {
   return rows;
 }
 async function getVersion(versionId) {
-  const { rows } = await db.query(`SELECT dv.*, d.family_id, d.patient_id, d.status AS document_status FROM document_versions dv JOIN documents d ON d.id=dv.document_id WHERE dv.id=$1 AND d.deleted_at IS NULL`, [versionId]);
+  const { rows } = await db.query(`SELECT dv.*, d.family_id, d.patient_id, d.document_date, d.speciality_id, d.status AS document_status FROM document_versions dv JOIN documents d ON d.id=dv.document_id WHERE dv.id=$1 AND d.deleted_at IS NULL`, [versionId]);
   return rows[0] || null;
 }
 
